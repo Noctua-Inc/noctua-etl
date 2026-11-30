@@ -16,7 +16,6 @@ public class Main {
 
         Silver2Gold silver2Gold = new Silver2Gold();
         String caminhoArquivo = silver2Gold.searchingFileCsv();
-
         silver2Gold.downloadFile(caminhoArquivo);
         silver2Gold.fileCreation(caminhoArquivo);
         silver2Gold.uploadFile(caminhoArquivo);

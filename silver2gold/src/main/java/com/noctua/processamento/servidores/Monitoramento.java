@@ -4,7 +4,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
-import com.noctua.processamento.previsoes.CalculosPrevisoes;
 import com.noctua.processamento.historico.LeitorCsv.Historico;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -15,6 +14,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 
 import java.io.IOException;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +22,8 @@ import java.util.Objects;
 
 public class Monitoramento {
     private static final DateTimeFormatter DATA_CSV = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter NOME_ARQUIVO = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm");
+    private static final ZoneId FUSO = ZoneId.of("America/Sao_Paulo");
     private static final String[] METRICAS = {
         "cpu", "ram", "disco", "leitura_mib_s", "escrita_mib_s", "swap", "frequencia_ghz", "ram_livre_gib",
         "disco_livre_gib", "escritas_acumuladas", "leituras_acumuladas", "enviados_mib", "recebidos_mib",
@@ -33,8 +35,11 @@ public class Monitoramento {
         String hostname = historico.hostname();
         String pasta = historico.empresa() + "/03-gold/" + hostname + "/monitoramento/";
         Documentos documentos = gerar(hostname, historico.capturas());
+        String nomeComponentes = "componentes_"
+                + LocalDateTime.parse(historico.capturas().getLast()[0], DATA_CSV).format(NOME_ARQUIVO)
+                + ".json";
         publicar(s3, bucket, historico.chave(), historico.etag(), pasta + "historico.json", documentos.historico());
-        publicar(s3, bucket, historico.chave(), historico.etag(), pasta + "atual.json", documentos.atual());
+        publicar(s3, bucket, historico.chave(), historico.etag(), pasta + nomeComponentes, documentos.atual());
     }
 
     static Documentos gerar(String hostname, List<String[]> capturas) {
@@ -67,7 +72,7 @@ public class Monitoramento {
     }
 
     private static String horario(String[] captura) {
-        return CalculosPrevisoes.horario(LocalDateTime.parse(captura[0], DATA_CSV));
+        return LocalDateTime.parse(captura[0], DATA_CSV).atZone(FUSO).toOffsetDateTime().toString();
     }
 
     private static com.google.gson.JsonElement valor(String[] captura, int metrica) {
