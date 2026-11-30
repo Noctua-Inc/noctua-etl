@@ -5,21 +5,24 @@
 ```text
 noctua-s3/
 └── são_paulo_tech_school/
-    ├── 01-bronze/
-    │   └── laptop-Itz_4thu/
-    │       ├── laptop-Itz_4thu_2026-11-09_20-38.csv
-    │       └── laptop-Itz_4thu_processos_2026-11-09_20-38.csv
-    ├── 02-silver/
-    │   └── laptop-Itz_4thu/
-    │       ├── laptop-Itz_4thu_2026-11-09_20-38.csv
-    │       └── laptop-Itz_4thu_historico.csv
-    └── 03-gold/
-        └── laptop-Itz_4thu/
-            ├── laptop-Itz_4thu_2026-11-09_20-38_todos_registros.json
-            ├── laptop-Itz_4thu_2026-11-09_20-38_cpu_registros.json
-            ├── laptop-Itz_4thu_2026-11-09_20-38_ram_registros.json
-            ├── laptop-Itz_4thu_2026-11-09_20-38_rede_registros.json
-            └── laptop-Itz_4thu_2026-11-09_20-38_disco_registros.json
+├── 01-bronze/{hostname}/
+│   ├── {hostname}_yyyy-MM-dd_HH-mm.csv               
+│   └── {hostname}_processos_yyyy-MM-dd_HH-mm.csv       
+├── 02-silver/{hostname}/
+│   ├── {hostname}_yyyy-MM-dd_HH-mm.csv                
+│   ├── {hostname}_historico.csv                       
+│   ├── {hostname}_processos_..._silver.csv            
+│   └── {hostname}_processos_..._quarentena.csv        
+├── 03-gold/
+│   ├── {hostname}/
+│   │   ├── monitoramento/{historico,atual}.json       
+│   │   ├── previsoes.json                            
+│   │   ├── correlacao/resumo.json                 
+│   │   ├── processos/latest.json                    
+│   │   └── monitoramentoComponentes/*_registros.json   
+│   ├── previsoes/resumo.json                          
+│   └── alertas/resumo.json                            
+└── 04-controle/{hostname}/alertas/yyyy-MM-dd.json     
 ```
 
 - **Bronze** guarda os CSVs brutos de métricas e de processos enviados pelo script de captura.
