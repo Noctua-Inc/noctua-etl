@@ -3,6 +3,7 @@ package com.noctua.conection.lambda;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestHandler;
 import com.amazonaws.services.lambda.runtime.events.S3Event;
+import com.amazonaws.services.lambda.runtime.events.models.s3.S3EventNotification.S3EventNotificationRecord;
 import com.noctua.infraestrutura.banco.DBConnectionProvider;
 import com.noctua.infraestrutura.s3.S3Provider;
 import com.noctua.processamento.historico.LeitorCsv;
@@ -20,21 +21,11 @@ public class EntradaLambda implements RequestHandler<S3Event, String> {
     @Override
     public String handleRequest(S3Event evento, Context contexto) {
 
-        for (int i = 0; i < evento.getRecords().size(); i++) {
-
-            var objeto = evento.getRecords().get(i).getS3();
-            String caminho = objeto.getObject().getUrlDecodedKey();
+        RuntimeException falhasAlertas = null;
+        for (S3EventNotificationRecord registro : evento.getRecords()) {
+            var objeto = registro.getS3();
+            String caminho = chaveObjeto(registro);
             String bucket = objeto.getBucket().getName();
-
-            if (Alertas.ehRegistro(caminho)) {
-                try {
-                    new Alertas().executar(bucket, caminho);
-                    contexto.getLogger().log("Resumo de alertas publicado: " + caminho + "\n");
-                } catch (Exception erro) {
-                    throw new RuntimeException("Erro ao publicar o resumo de alertas.", erro);
-                }
-                continue;
-            }
 
             if (LeitorCsv.ehHistorico(caminho)) {
 
@@ -67,23 +58,59 @@ public class EntradaLambda implements RequestHandler<S3Event, String> {
                     );
                 }
             } else if (ehLoteMetricas(caminho)) {
+                try {
+                    processarAlertas(bucket, caminho, objeto.getObject().getVersionId());
+                    contexto.getLogger().log("Alertas processados: " + caminho + "\n");
+                } catch (Exception erro) {
+                    String mensagem = "Erro ao processar alertas de " + caminho;
+                    contexto.getLogger().log(mensagem + ": " + erro.getMessage() + "\n");
+                    RuntimeException falha = new RuntimeException(mensagem, erro);
+                    if (falhasAlertas == null) {
+                        falhasAlertas = falha;
+                    } else {
+                        falhasAlertas.addSuppressed(falha);
+                    }
+                }
                 recuperarProcessos(bucket, caminho, contexto);
             } else if (caminho.contains("/02-silver/") && caminho.endsWith("_quarentena.csv")) {
                 contexto.getLogger().log("Lote de quarentena mantido na Silver: " + caminho + "\n");
             }
         }
 
+        if (falhasAlertas != null) {
+            throw falhasAlertas;
+        }
         return "Concluído";
     }
 
-    private static boolean ehLoteMetricas(String chave) {
-        String[] partes = chave.split("/", -1);
-        return partes.length == 4 && partes[1].equals("02-silver") && !partes[2].isBlank()
-                && partes[3].startsWith(partes[2] + "_")
-                && partes[3].substring(partes[2].length() + 1).matches("\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}\\.csv");
+    static String chaveObjeto(S3EventNotificationRecord registro) {
+        var objeto = registro.getS3().getObject();
+        // O transformador do EventBridge repassa a chave literal. A notificação direta do S3 a codifica.
+        if ("aws.s3".equals(registro.getEventSource())) {
+            return objeto.getKey();
+        }
+        return objeto.getUrlDecodedKey();
     }
 
-    private void recuperarProcessos(String bucket, String caminho, Context contexto) {
+    static boolean ehLoteMetricas(String chave) {
+        String[] partes = chave.split("/", -1);
+        if (partes.length != 4 || partes[0].isBlank() || !partes[1].equals("02-silver") || partes[2].isBlank()) {
+            return false;
+        }
+        String prefixo = partes[2] + "_";
+        String nomeArquivo = partes[3];
+        if (!nomeArquivo.startsWith(prefixo)) {
+            return false;
+        }
+        String dataDoLote = nomeArquivo.substring(prefixo.length());
+        return dataDoLote.matches("\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}\\.csv");
+    }
+
+    void processarAlertas(String bucket, String caminho, String versao) throws Exception {
+        new Alertas().executar(bucket, caminho, versao);
+    }
+
+    void recuperarProcessos(String bucket, String caminho, Context contexto) {
         try (S3Client s3 = new S3Provider().getS3Client()) {
             if (new Silver2GoldProcessos().recuperarSeAusente(s3, bucket, caminho)) {
                 contexto.getLogger().log("Gold de processos recuperado para: " + caminho + "\n");
