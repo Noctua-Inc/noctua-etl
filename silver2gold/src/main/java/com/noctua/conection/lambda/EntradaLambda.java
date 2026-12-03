@@ -1,9 +1,9 @@
 package com.noctua.conection.lambda;
 
 import com.amazonaws.services.lambda.runtime.Context;
-import com.amazonaws.services.lambda.runtime.RequestHandler;
-import com.amazonaws.services.lambda.runtime.events.S3Event;
-import com.amazonaws.services.lambda.runtime.events.models.s3.S3EventNotification.S3EventNotificationRecord;
+import com.amazonaws.services.lambda.runtime.RequestStreamHandler;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.noctua.infraestrutura.banco.DBConnectionProvider;
 import com.noctua.infraestrutura.s3.S3Provider;
 import com.noctua.processamento.historico.LeitorCsv;
@@ -15,17 +15,29 @@ import com.noctua.processamento.correlacao.Correlacao;
 import org.springframework.jdbc.core.JdbcTemplate;
 import software.amazon.awssdk.services.s3.S3Client;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
-public class EntradaLambda implements RequestHandler<S3Event, String> {
+public class EntradaLambda implements RequestStreamHandler {
 
     @Override
-    public String handleRequest(S3Event evento, Context contexto) {
+    public void handleRequest(InputStream entrada, OutputStream saida, Context contexto) throws IOException {
+        var evento = JsonParser.parseReader(new InputStreamReader(entrada, StandardCharsets.UTF_8)).getAsJsonObject();
+        processar(objetosCriados(evento), contexto);
+        saida.write("\"Concluído\"".getBytes(StandardCharsets.UTF_8));
+    }
 
+    private void processar(List<ObjetoCriado> objetos, Context contexto) {
         RuntimeException falhasAlertas = null;
-        for (S3EventNotificationRecord registro : evento.getRecords()) {
-            var objeto = registro.getS3();
-            String caminho = chaveObjeto(registro);
-            String bucket = objeto.getBucket().getName();
+        for (ObjetoCriado objeto : objetos) {
+            String caminho = objeto.chave();
+            String bucket = objeto.bucket();
 
             if (LeitorCsv.ehHistorico(caminho)) {
 
@@ -58,8 +70,9 @@ public class EntradaLambda implements RequestHandler<S3Event, String> {
                     );
                 }
             } else if (ehLoteMetricas(caminho)) {
+                contexto.getLogger().log("Lote de métricas recebido para alertas: " + caminho + "\n");
                 try {
-                    processarAlertas(bucket, caminho, objeto.getObject().getVersionId());
+                    processarAlertas(bucket, caminho, objeto.versao());
                     contexto.getLogger().log("Alertas processados: " + caminho + "\n");
                 } catch (Exception erro) {
                     String mensagem = "Erro ao processar alertas de " + caminho;
@@ -74,23 +87,61 @@ public class EntradaLambda implements RequestHandler<S3Event, String> {
                 recuperarProcessos(bucket, caminho, contexto);
             } else if (caminho.contains("/02-silver/") && caminho.endsWith("_quarentena.csv")) {
                 contexto.getLogger().log("Lote de quarentena mantido na Silver: " + caminho + "\n");
+            } else {
+                contexto.getLogger().log("Objeto fora do fluxo Silver2Gold: " + caminho + "\n");
             }
         }
 
         if (falhasAlertas != null) {
             throw falhasAlertas;
         }
-        return "Concluído";
     }
 
-    static String chaveObjeto(S3EventNotificationRecord registro) {
-        var objeto = registro.getS3().getObject();
-        // O transformador do EventBridge repassa a chave literal. A notificação direta do S3 a codifica.
-        if ("aws.s3".equals(registro.getEventSource())) {
-            return objeto.getKey();
+    private static List<ObjetoCriado> objetosCriados(JsonObject evento) {
+        if (evento.has("Records")) {
+            List<ObjetoCriado> objetos = new ArrayList<>();
+            for (var item : evento.getAsJsonArray("Records")) {
+                JsonObject registro = item.getAsJsonObject();
+                String nomeEvento = texto(registro, "eventName");
+                if (nomeEvento != null && !nomeEvento.equals("ObjectCreated") && !nomeEvento.startsWith("ObjectCreated:")) {
+                    continue;
+                }
+                boolean chaveCodificada = !"aws.s3".equals(texto(registro, "eventSource"));
+                objetos.add(lerObjeto(registro.getAsJsonObject("s3"), "versionId", chaveCodificada));
+            }
+            return objetos;
         }
-        return objeto.getUrlDecodedKey();
+        if ("aws.s3".equals(texto(evento, "source"))) {
+            if ("Object Created".equals(texto(evento, "detail-type"))) {
+                return List.of(lerObjeto(evento.getAsJsonObject("detail"), "version-id", false));
+            }
+            return List.of();
+        }
+        if ("s3:TestEvent".equals(texto(evento, "Event"))) {
+            return List.of();
+        }
+        throw new IllegalArgumentException("Evento esperado: notificação do S3 ou evento do S3 via EventBridge.");
     }
+
+    private static ObjetoCriado lerObjeto(JsonObject dados, String campoVersao, boolean chaveCodificada) {
+        String bucket = texto(dados.getAsJsonObject("bucket"), "name");
+        JsonObject objeto = dados.getAsJsonObject("object");
+        String chave = texto(objeto, "key");
+        if (bucket == null || bucket.isBlank() || chave == null || chave.isEmpty()) {
+            throw new IllegalArgumentException("Evento do S3 sem bucket ou chave do objeto.");
+        }
+        if (chaveCodificada) {
+            chave = URLDecoder.decode(chave, StandardCharsets.UTF_8);
+        }
+        return new ObjetoCriado(bucket, chave, texto(objeto, campoVersao));
+    }
+
+    private static String texto(JsonObject dados, String campo) {
+        var valor = dados == null ? null : dados.get(campo);
+        return valor == null || valor.isJsonNull() ? null : valor.getAsString();
+    }
+
+    private record ObjetoCriado(String bucket, String chave, String versao) {}
 
     static boolean ehLoteMetricas(String chave) {
         String[] partes = chave.split("/", -1);

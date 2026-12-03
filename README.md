@@ -106,25 +106,23 @@ de `*/02-silver/*/*0.csv` a `*/02-silver/*/*9.csv`. O handler ainda valida o nom
 A regra precisa de permissão para invocar a Silver2Gold como `events.amazonaws.com`.
 [Eventos do S3 no EventBridge](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ev-events.html)
 
-No destino da regra, use um *Input Transformer* para adaptar o evento ao formato do handler.
-Mapeie `bucket` para `$.detail.bucket.name`, `chave` para `$.detail.object.key`, `versao` para
-`$.detail.object.version-id` e `horario` para `$.time`. Com o versionamento ativo, use o
-template abaixo. O campo `eventSource` informa ao handler que a chave é literal.
-[Transformação de entradas no EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html)
+No destino da regra, encaminhe o evento completo. A Lambda lê `detail.bucket.name`,
+`detail.object.key` e, quando houver, `detail.object.version-id`. Regras existentes
+que encapsulam o evento em `Records` com `eventSource: aws.s3` também funcionam.
 
-```text
-{
-  "Records": [{
-    "eventSource": "aws.s3",
-    "eventName": "ObjectCreated",
-    "eventTime": <horario>,
-    "s3": {
-      "bucket": {"name": <bucket>},
-      "object": {"key": <chave>, "versionId": <versao>}
-    }
-  }]
-}
-```
+### Verificação na AWS
+
+Publique o JAR `silver2gold-1.0-SNAPSHOT-jar-with-dependencies.jar` com Java 21 e o handler
+`com.noctua.conection.lambda.EntradaLambda::handleRequest`. Após a chegada de um novo lote
+datado na Silver, procure `Lote de métricas recebido para alertas` no log da Silver2Gold e
+confira `{empresa}/03-gold/alertas.json` no bucket.
+
+- Se a mensagem de recebimento estiver ausente, confira se a notificação do S3 ou a regra do
+  EventBridge entrega à Silver2Gold a chave do CSV datado. Os eventos do histórico e dos
+  processos têm chaves diferentes.
+- Se aparecer `Erro ao processar alertas`, consulte a causa no mesmo log. Um erro de acesso
+  ao consolidado pode indicar que falta à role alguma das permissões de leitura, gravação ou
+  listagem descritas acima.
 
 ### Validação local
 
