@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
+import com.noctua.processamento.historico.LeitorCsv;
 import com.noctua.processamento.historico.LeitorCsv.Historico;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -33,13 +34,31 @@ public class Monitoramento {
     public void executar(S3Client s3, String bucket, Historico historico) throws IOException {
         if (historico.capturas().isEmpty()) return;
         String hostname = historico.hostname();
-        String pasta = historico.empresa() + "/03-gold/" + hostname + "/monitoramento/";
+        String pasta = pastaGold(historico.empresa(), hostname);
         Documentos documentos = gerar(hostname, historico.capturas());
         String nomeComponentes = "componentes_"
                 + LocalDateTime.parse(historico.capturas().getLast()[0], DATA_CSV).format(NOME_ARQUIVO)
                 + ".json";
         publicar(s3, bucket, historico.chave(), historico.etag(), pasta + "historico.json", documentos.historico());
         publicar(s3, bucket, historico.chave(), historico.etag(), pasta + nomeComponentes, documentos.atual());
+    }
+
+    public boolean atualizarHistorico(S3Client s3, String bucket, String empresa, String hostname) throws IOException {
+        String chaveSilver = empresa + "/02-silver/" + hostname + "/" + hostname + "_historico.csv";
+        HeadObjectResponse origem = metadados(s3, bucket, chaveSilver);
+        if (origem == null) return false;
+
+        HeadObjectResponse gold = metadados(s3, bucket, pastaGold(empresa, hostname) + "historico.json");
+        if (gold != null && Objects.equals(origem.eTag(), gold.metadata().get("origem-etag"))) return false;
+
+        Historico historico = new LeitorCsv().ler(s3, bucket, chaveSilver);
+        if (historico.capturas().isEmpty()) return false;
+        executar(s3, bucket, historico);
+        return true;
+    }
+
+    private String pastaGold(String empresa, String hostname) {
+        return empresa + "/03-gold/" + hostname + "/monitoramento/";
     }
 
     static Documentos gerar(String hostname, List<String[]> capturas) {

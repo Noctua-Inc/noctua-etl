@@ -12,7 +12,6 @@ import com.noctua.processamento.servidores.Monitoramento;
 import com.noctua.processamento.processos.Silver2GoldProcessos;
 import com.noctua.processamento.alertas.Alertas;
 import com.noctua.processamento.correlacao.Correlacao;
-import org.springframework.jdbc.core.JdbcTemplate;
 import software.amazon.awssdk.services.s3.S3Client;
 
 import java.io.IOException;
@@ -84,7 +83,7 @@ public class EntradaLambda implements RequestStreamHandler {
                         falhasAlertas.addSuppressed(falha);
                     }
                 }
-                recuperarProcessos(bucket, caminho, contexto);
+                recuperarSaidasGold(bucket, caminho, contexto);
             } else if (caminho.contains("/02-silver/") && caminho.endsWith("_quarentena.csv")) {
                 contexto.getLogger().log("Lote de quarentena mantido na Silver: " + caminho + "\n");
             } else {
@@ -113,7 +112,15 @@ public class EntradaLambda implements RequestStreamHandler {
         }
         if ("aws.s3".equals(texto(evento, "source"))) {
             if ("Object Created".equals(texto(evento, "detail-type"))) {
-                return List.of(lerObjeto(evento.getAsJsonObject("detail"), "version-id", false));
+                ObjetoCriado objeto = lerObjeto(evento.getAsJsonObject("detail"), "version-id", false);
+                if (evento.has("resources")) {
+                    for (var recurso : evento.getAsJsonArray("resources")) {
+                        if (recurso.getAsString().contains(":rule/noctua-alertas-gold-") && !ehLoteMetricas(objeto.chave())) {
+                            return List.of();
+                        }
+                    }
+                }
+                return List.of(objeto);
             }
             return List.of();
         }
@@ -161,30 +168,34 @@ public class EntradaLambda implements RequestStreamHandler {
         new Alertas().executar(bucket, caminho, versao);
     }
 
-    void recuperarProcessos(String bucket, String caminho, Context contexto) {
+    void recuperarSaidasGold(String bucket, String caminho, Context contexto) {
         try (S3Client s3 = new S3Provider().getS3Client()) {
+            String[] partes = caminho.split("/");
+            if (new Monitoramento().atualizarHistorico(s3, bucket, partes[0], partes[2])) {
+                contexto.getLogger().log("Histórico de monitoramento recuperado para: " + caminho + "\n");
+            }
             if (new Silver2GoldProcessos().recuperarSeAusente(s3, bucket, caminho)) {
                 contexto.getLogger().log("Gold de processos recuperado para: " + caminho + "\n");
             }
         } catch (Exception erro) {
-            throw new RuntimeException("Erro ao recuperar o Gold de processos a partir da Silver: " + caminho, erro);
+            throw new RuntimeException("Erro ao recuperar o Gold de monitoramento ou processos: " + caminho, erro);
         }
     }
 
     private boolean processarHistorico(String bucket, String caminho) throws Exception {
-        DBConnectionProvider conexao = new DBConnectionProvider();
         try (S3Client s3 = new S3Provider().getS3Client()) {
-            return processarHistorico(s3, conexao.getJdbcTemplate(), bucket, caminho);
-        } finally {
-            conexao.fechar();
-        }
-    }
+            var historico = new LeitorCsv().ler(s3, bucket, caminho);
+            new Monitoramento().executar(s3, bucket, historico);
 
-    static boolean processarHistorico(S3Client s3, JdbcTemplate jdbc, String bucket, String caminho) throws Exception {
-        var historico = new LeitorCsv().ler(s3, bucket, caminho);
-        new Monitoramento().executar(s3, bucket, historico);
-        new Previsoes().executar(s3, jdbc, bucket, historico);
-        new Correlacao().executar(s3, jdbc, bucket, historico);
-        return new Silver2GoldProcessos().recuperarSeAusente(s3, bucket, caminho);
+            DBConnectionProvider conexao = new DBConnectionProvider();
+            try {
+                var jdbc = conexao.getJdbcTemplate();
+                new Previsoes().executar(s3, jdbc, bucket, historico);
+                new Correlacao().executar(s3, jdbc, bucket, historico);
+            } finally {
+                conexao.fechar();
+            }
+            return new Silver2GoldProcessos().recuperarSeAusente(s3, bucket, caminho);
+        }
     }
 }
